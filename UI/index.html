@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Codex Highlights</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <button id="pick">☰　选择对话</button><b id="title">Codex Highlights</b
+      ><button id="refresh">刷新</button
+      ><button id="source">打开 Codex ↗</button><button id="minus">A−</button
+      ><button id="plus">A+</button><button id="panel">◫　笔记</button>
+    </header>
+    <div id="layout">
+      <main><div id="page"></div></main>
+      <aside>
+        <div id="grip"></div>
+        <section>
+          <div class="line">
+            <strong>划线笔记　<span id="count"></span></strong
+            ><button id="prefs">设置</button><button id="export">导出 ↗</button>
+          </div>
+          <nav>
+            <button>当前对话</button><button>全部</button><button>收藏</button
+            ><button>批注</button>
+          </nav>
+          <input
+            id="search"
+            type="search"
+            placeholder="搜索原文、批注、标签或项目"
+          />
+          <div class="line">
+            <select id="filter"></select
+            ><select id="order">
+              <option>原文顺序</option>
+              <option>最新优先</option>
+              <option>最早优先</option></select
+            ><button id="more">筛选</button>
+          </div>
+          <div id="filters" hidden>
+            <input id="date" type="date" /><input
+              id="tag"
+              placeholder="标签"
+            /><input id="project" placeholder="项目" /><input
+              id="thread"
+              placeholder="对话名"
+            /><label><input type="checkbox" id="stars" />仅收藏</label
+            ><label><input type="checkbox" id="notes" />仅批注</label>
+          </div>
+        </section>
+        <div id="cards"></div>
+      </aside>
+    </div>
+    <div id="bar" hidden></div>
+    <div id="tip" hidden role="status"></div>
+    <dialog id="box">
+      <div class="line">
+        <strong id="heading"></strong><button id="close">关闭 ×</button>
+      </div>
+      <div id="form"></div>
+    </dialog>
+    <script src="marked.umd.js"></script>
+    <script src="purify.min.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
