@@ -1,0 +1,22 @@
+plugins { id 'com.android.application' }
+def keys=new Properties()
+if(System.getenv('APK_SIGNING_PROPERTIES')) file(System.getenv('APK_SIGNING_PROPERTIES')).withInputStream{ keys.load(it) }
+android {
+ namespace 'org.readingcenter.mobile'
+ compileSdk 35
+ defaultConfig {
+  applicationId 'org.readingcenter.mobile'
+  minSdk 28
+  targetSdk 35
+  versionCode 5
+  versionName '1.0.5'
+ }
+ signingConfigs { release {
+  if(keys.storeFile) storeFile file(keys.storeFile)
+  storePassword keys.storePassword
+  keyAlias keys.keyAlias
+  keyPassword keys.keyPassword
+ } }
+ buildTypes { release { if(keys.storeFile) signingConfig signingConfigs.release } }
+}
+dependencies { implementation 'com.google.android.gms:play-services-auth:22.0.0'; testImplementation 'junit:junit:4.13.2' }

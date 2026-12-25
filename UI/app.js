@@ -77,13 +77,14 @@ function init(db) {
 }
 function welcome() {
   page.replaceChildren(
-    el("small", "CODEX HIGHLIGHTS　/　本机阅读"),
+    el("small", "CODEX　/　阅读中心"),
     el("h1", "划线与阅读笔记"),
     el(
       "p",
-      "选择一个本地对话，拖选文字即可标记。你的笔记独立保存在这台 Mac 上。",
+      "打开 Codex 对话或微信公众号文章，拖选文字即可标记。你的笔记独立保存在这台 Mac 上。",
     ),
     button("选择对话  →", choose),
+    button("微信公众号  →", wxLibrary),
     button("试用练习页", demo),
   );
 }
@@ -108,7 +109,7 @@ function choose() {
   send("list");
 }
 function chooser(list) {
-  modal("本地对话");
+  modal("对话与手机文章");
   let q = el("input"),
     d = el("div");
   d.id = "list";
@@ -120,7 +121,7 @@ function chooser(list) {
         .filter((x) => x.title.toLowerCase().includes(q.value.toLowerCase()))
         .slice(0, 120)
         .map((x) =>
-          button(x.title + "　· " + x.id.slice(-6), () => {
+          button((x.mobile?"手机 · ":"")+x.title + "　· " + x.id.slice(-6), () => {
             box.close();
             send("open", { id: x.id });
           }),
@@ -149,14 +150,83 @@ function demo() {
     ],
   });
 }
-function loadThread(data, jump, quote, color) {
+let refreshTimeout;
+function endRefresh() {
+  clearTimeout(refreshTimeout);
+  $("#refresh").disabled = false;
+  $("#refresh").textContent = "刷新";
+}
+function revealLatest() {
+  const last = page.lastElementChild;
+  if (last)
+    main.scrollTop +=
+      last.getBoundingClientRect().top - main.getBoundingClientRect().top - 18;
+}
+function loadThread(data, jump, quote, color, refresh = false) {
+  endRefresh();
+  if (refresh && data.id !== cur.id) return;
   if (box.open) {
     tip("请先关闭编辑窗");
     return;
   }
-  let old = cur.id === data.id ? main.scrollTop : 0;
+  const same = cur.id === data.id;
+  const tail = page.lastElementChild;
+  const bottom =
+    !tail ||
+    tail.getBoundingClientRect().bottom <=
+      main.getBoundingClientRect().bottom + 64;
+  const count = messages.size;
+  let old = same ? main.scrollTop : 0;
+  const firstNew = data.messages.findIndex((m) => !messages.has(m.id));
+  const changed =
+    !same ||
+    count !== data.messages.length ||
+    data.messages.some((m, i) => {
+      const prev = messages.get(m.id);
+      return (
+        !prev ||
+        prev.pos !== i ||
+        prev.source !== m.text ||
+        prev.role !== m.role
+      );
+    });
+  const delta = data.messages.length - count;
+  let feedback =
+    delta > 0
+      ? "新增 " + delta + " 条消息"
+      : changed
+        ? "对话内容已更新"
+        : "本地已是最新";
+  if (data.state === "turn_aborted") feedback += " · 上一轮已中止";
+  else if (data.state === "task_started") feedback += " · 等待回复写入";
+  if (
+    refresh &&
+    !changed &&
+    !isWx(data) &&
+    data.title === cur.title &&
+    data.project === cur.project
+  ) {
+    draw();
+    tip(feedback);
+    return;
+  }
   cur = { id: data.id, title: data.title, project: data.project };
+  const wx = isWx(data);
+  if (!same && !jump) view = 0;
+  if (wx)
+    Object.assign(cur, {
+      url: data.url,
+      author: data.author,
+      translator: data.translator,
+      date: data.date,
+    });
+  $("#wx").classList.toggle("on", wx);
+  $("#source").hidden = data.project === "手机文章";
+  $("#source").textContent = wx ? "微信原文 ↗" : "打开 Codex ↗";
+  $("nav button").textContent = wx || data.project === "手机文章" ? "当前文章" : "当前对话";
+  $("#latest").textContent = wx ? "到文末" : "到最新";
   $("#title").textContent = data.title;
+  $("#tip").hidden = true;
   messages.clear();
   bar.hidden = true;
   page.replaceChildren();
@@ -164,10 +234,30 @@ function loadThread(data, jump, quote, color) {
     let a = el("article", "", m.role),
       d = el("div");
     d.className = "msg";
-    d.innerHTML = safe(m.text);
-    a.append(el("small", m.role === "user" ? "我" : "Codex"), d);
+    if (wx) {
+      wxBody(d, m, data);
+      a.append(
+        el("small", "微信公众号　 /　" + data.project),
+        el("h1", data.title),
+        el(
+          "div",
+          [
+            data.author,
+            data.translator ? data.translator + " 译" : "",
+            data.date,
+          ]
+            .filter(Boolean)
+            .join("　·　"),
+          "meta",
+        ),
+        d,
+      );
+    } else {
+      d.innerHTML = safe(m.text);
+      a.append(el("small", m.role === "user" ? "我" : "Codex"), d);
+    }
     page.append(a);
-    messages.set(m.id, { d, pos, role: m.role, id: m.id });
+    messages.set(m.id, { d, pos, role: m.role, id: m.id, source: m.text });
   }
   for (let h of items)
     if (h.id === cur.id) {
@@ -176,7 +266,24 @@ function loadThread(data, jump, quote, color) {
     }
   main.scrollTop = old;
   draw();
-  if (jump) go(jump);
+  if (refresh) {
+    if (bottom && firstNew >= 0) {
+      const target = page.children[firstNew];
+      main.scrollTop +=
+        target.getBoundingClientRect().top -
+        main.getBoundingClientRect().top -
+        18;
+    } else if (bottom && changed) main.scrollTop = main.scrollHeight;
+    else if (!bottom && delta > 0) feedback += " · 点击「到最新」查看";
+    tip(feedback);
+  }
+  if (jump && wx)
+    Promise.allSettled(
+      [...page.querySelectorAll("img")].map((i) => i.decode()),
+    ).then(() => {
+      if (cur.id === jump.id) go(jump);
+    });
+  else if (jump) go(jump);
   if (quote) capture(quote, color);
 }
 function index(m) {
@@ -490,7 +597,16 @@ function filtered() {
       (h) =>
         [h.id === cur.id, true, h.star, h.note][view] &&
         (f < 0 || h.color === f) &&
-        [h.quote, h.note, h.tags, h.title, h.project]
+        [
+          h.quote,
+          h.note,
+          h.tags,
+          h.title,
+          h.project,
+          h.author,
+          h.translator,
+          isWx(h) ? "微信公众号" : "Codex",
+        ]
           .join(" ")
           .toLowerCase()
           .includes(q) &&
@@ -547,7 +663,7 @@ function render() {
               list.filter((t) => t.id === h.id).length +
               ")",
           ),
-          button("导出该对话全部划线", () =>
+          button(isWx(h) ? "导出该文章全部划线" : "导出该对话全部划线", () =>
             exportMD(items.filter((x) => x.id === h.id)),
           ),
         );
@@ -568,10 +684,7 @@ function render() {
     q.onclick = () => go(h);
     top.append(
       check,
-      el(
-        "small",
-        (h.role === "user" ? "我" : "Codex") + " · " + time(h.created),
-      ),
+      el("small", authorLabel(h) + " · " + time(h.created)),
       button(h.star ? "★" : "☆", () => change(h, { star: !h.star })),
       button("复制", () => copy(h)),
     );
@@ -607,17 +720,32 @@ function render() {
   cards.scrollTop = scroll;
 }
 function markdown(rows, title) {
+  const hasWx = rows.some(isWx),
+    onlyWx = rows.every(isWx);
   let a = [...rows].sort(byPos),
     lines = [
       "---",
       "title: " + JSON.stringify(title),
-      "source: Codex",
+      "source: " +
+        (onlyWx ? "微信公众号" : hasWx ? "Codex 与微信公众号" : "Codex"),
+      ...(onlyWx && a.every((h) => h.id === a[0].id)
+        ? [
+            "url: " + JSON.stringify(a[0].url),
+            "author: " + JSON.stringify(a[0].author || ""),
+            "translator: " + JSON.stringify(a[0].translator || ""),
+            "published: " + JSON.stringify(a[0].date || ""),
+          ]
+        : []),
       "project: " + JSON.stringify([...new Set(a.map((x) => x.project))]),
-      "type: 对话划线",
+      hasWx ? "type: 阅读划线" : "type: 对话划线",
       "created: " + day(a.map((x) => x.created).sort()[0]),
       "updated: " + day(new Date()),
       "highlights: " + a.length,
-      "tags: [Codex, 划线笔记]",
+      onlyWx
+        ? "tags: [微信公众号, 划线笔记]"
+        : hasWx
+          ? "tags: [Codex, 微信公众号, 划线笔记]"
+          : "tags: [Codex, 划线笔记]",
       "---",
       "",
       "# " + title,
@@ -651,13 +779,14 @@ function markdown(rows, title) {
     );
     if (h.note) lines.push("**我的批注**", "", h.note, "");
     lines.push(
-      [time(h.created), h.role === "user" ? "我" : "Codex", h.tags]
-        .filter(Boolean)
-        .join(" · "),
+      [time(h.created), authorLabel(h), h.tags].filter(Boolean).join(" · "),
       "",
-      h.id === "demo"
-        ? "本机练习"
-        : "[返回原始对话](codex://threads/" + h.id + ")",
+      isWx(h)
+        ? "[微信原文](" + h.url + ")"
+        : h.project === "手机文章" ? "手机文章 · " + h.id
+        : h.id === "demo"
+          ? "本机练习"
+          : "[返回原始对话](codex://threads/" + h.id + ")",
       "",
       "---",
       "",
@@ -691,8 +820,10 @@ function exportMD(rows, vault = false) {
 $("#export").onclick = () => {
   modal("导出 Markdown");
   for (let [label, rows] of [
-    ["当前对话", items.filter((h) => h.id === cur.id)],
+    [isWx(cur) ? "当前文章" : "当前对话", items.filter((h) => h.id === cur.id)],
     ["全部", items],
+    ["微信公众号", items.filter(isWx)],
+    ["Codex 对话", items.filter((h) => !isWx(h))],
     ["筛选结果", filtered()],
     ["勾选", items.filter((h) => selected.has(h.uid))],
     ["收藏", items.filter((h) => h.star)],
@@ -703,10 +834,10 @@ $("#export").onclick = () => {
     form.append(b);
   }
   form.append(
-    button("选择 Obsidian 知识库 · 导出所有笔记", () => exportMD(items, true)),
+    button("手动更新 Obsidian · 所有笔记", () => exportMD(items, true)),
     el(
       "small",
-      "按项目和对话写入 Codex划线笔记。仅点击时写入，可能同步到云端。",
+      "按项目或公众号写入 Codex划线笔记。仅点击时写入，可能同步到云端。",
     ),
   );
   for (let p of new Set(items.map((h) => h.project)))
@@ -800,12 +931,33 @@ for (let [i, n] of [
     apply();
     save();
   };
+$("#wx").onclick = wxLibrary;
+box.addEventListener("close", () => box.classList.remove("shelf"));
 $("#pick").onclick = choose;
 $("#source").onclick = () => {
+  if (isWx(cur)) return send("wxSource", { url: cur.url });
   if (cur.id && cur.id !== "demo") send("source", { id: cur.id });
 };
-$("#refresh").onclick = () =>
-  cur.id === "demo" ? demo() : cur.id ? send("open", { id: cur.id }) : choose();
+$("#latest").onclick = () => {
+  if (isWx(cur)) main.scrollTop = main.scrollHeight;
+  else revealLatest();
+};
+$("#follow").onclick = () => send("follow");
+$("#refresh").onclick = () => {
+  if (cur.id === "demo") {
+    demo();
+    tip("练习页已刷新");
+    return;
+  }
+  if (!cur.id) return choose();
+  $("#refresh").disabled = true;
+  $("#refresh").textContent = "读取中…";
+  refreshTimeout = setTimeout(() => {
+    endRefresh();
+    tip("读取时间较长，可重新刷新");
+  }, 15000);
+  send("refresh", { id: cur.id });
+};
 $("#more").onclick = () => ($("#filters").hidden = !$("#filters").hidden);
 $("#close").onclick = () => box.close();
 document.querySelectorAll("section input,section select").forEach(
@@ -823,11 +975,37 @@ document.onkeydown = (e) => {
 };
 window.receive = (o) => {
   switch (o.kind) {
+    case "checkMobile": if (!box.open && bar.hidden) send("mobile"); break;
+    case "library":
+      wxLibrary();
+      break;
+    case "articles":
+      wxList(o.list);
+      break;
+    case "savedArticle":
+      if (!box.open || !$("#wxStatus")) {
+        tip("文章已收藏，可从微信公众号打开");
+        break;
+      }
+      box.close();
+      loadThread(o.data);
+      tip("已打开收藏 · " + o.data.project);
+      break;
+    case "articleError":
+      if (box.open && $("#wxStatus")) {
+        $("#wxStatus").textContent = o.text;
+        $("#wxAdd").disabled = false;
+      } else tip(o.text);
+      break;
     case "init":
       init(o.db);
       break;
     case "list":
       chooser(o.list);
+      break;
+    case "readError":
+      endRefresh();
+      tip(o.text);
       break;
     case "thread":
       loadThread(
@@ -835,6 +1013,7 @@ window.receive = (o) => {
         items.find((h) => h.uid === o.jump),
         o.quote,
         o.color,
+        o.refresh,
       );
       break;
     case "demo":

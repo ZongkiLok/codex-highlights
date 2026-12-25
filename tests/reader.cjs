@@ -3,9 +3,10 @@ const { chromium } = require("playwright"),
   assert = require("assert"),
   path = require("path");
 (async () => {
-  fs.mkdirSync("test-output", { recursive: true });
   let browser = await chromium.launch({
-    executablePath: process.env.CH_BROWSER,
+    executablePath:
+      process.env.CH_BROWSER || undefined,
+    args: ["--disable-brave-update"],
   });
   try {
     let p = await browser.newPage({ viewport: { width: 1230, height: 820 } });
@@ -31,10 +32,10 @@ const { chromium } = require("playwright"),
       };
     });
     await p.goto(
-      require("url").pathToFileURL(path.resolve("UI/index.html")).href,
+      "file://" + path.resolve("UI/index.html"),
     );
     await p.waitForSelector(".msg", { timeout: 3000 });
-    let shot = (name) => p.screenshot({ path: "test-output/" + name + ".png" }),
+    let shot = (name) => p.screenshot({ path: "test-results/" + name + ".png" }),
       ev = (s) => p.evaluate(s);
     async function mark(sel, i = 0, end = sel) {
       let r = await ev(
@@ -87,7 +88,7 @@ const { chromium } = require("playwright"),
       await p.locator("#bar button").nth(3).click({ timeout: 1500 });
     }
     await ev("exportMD(items)");
-    fs.writeFileSync("test-output/练习导出.md", await ev("out[0].body"));
+    fs.writeFileSync("test-results/练习导出.md", await ev("out[0].body"));
     console.log(await ev("items.map(h=>h.quote)"));
     let result = await ev(
       `(()=>{let m={id:'long',title:'长对话',project:'测试',messages:Array.from({length:1000},(_,i)=>({id:String(i),role:'assistant',text:'重复文字 第一处。重复文字 第二处。'+i}))};let t=performance.now();loadThread(m);let load=performance.now()-t;let x=index(messages.get('884'));let h=make(x,9,13,'重复文字');change(h,{});m.title='重命名';loadThread(m);go(h);let y=ranges.get(h.uid).getBoundingClientRect().y;let exact=ranges.get(h.uid).toString();m.messages[884].text='已改写';loadThread(m);return {load,y,exact,status:statusMap.get(h.uid)}})()`,

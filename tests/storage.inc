@@ -5,6 +5,12 @@ if test && args.contains("--check") {
  let url=try export(files,false)
  let again=try export(files,false)
  assert(url==again)
+ let article=[["id":"wx-"+String(repeating:"a",count:64),"project":"测试号","title":"微信测试","body":"# 测试文章\n\n[微信原文](https://mp.weixin.qq.com/s/example)"]]
+ let wxdir=try export(article,true)
+ let wxfile=wxdir.appendingPathComponent("测试号/"+article[0]["id"]!+".md")
+ let wxtext=try String(contentsOf:wxfile,encoding:.utf8)
+ assert(wxtext.contains("微信原文"))
+ print("article export OK")
  let dir=try export(files,true)
  let out=dir.appendingPathComponent("练习/demo.md")
  var old=try String(contentsOf:out,encoding:.utf8)

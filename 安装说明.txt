@@ -1,0 +1,10 @@
+Codex 阅读中心 1.0.5 · Apple Silicon · macOS 15 或更新版本
+
+1. 退出旧版。把「Codex 阅读中心.app」复制到个人「应用程序」目录。旧版请先移到备份位置。笔记留在用户资源库，应用不需要管理员权限。
+2. 需要微信公众号收藏或 Google Drive 同步，先运行同一磁盘映像内的 Install Dependencies.command。需要 Python 3.9 或更高版本和网络，会从 PyPI 安装 requirements.txt 中的阅读组件到当前用户的专用虚拟环境。
+3. 打开应用。菜单栏荧光笔可选择 Obsidian 库、连接 Google Drive 和暂停同步。云盘默认关闭。仅在信任本机和云端账号的情况下启用，全部本地主对话、文章及默认库笔记会以明文写入所选位置。
+4. Mac 使用已登录的 Google Drive 桌面版。在「连接 Google Drive」中选择「我的云端硬盘」根目录。安卓需同一账号，Google 授权目前仅限获准测试账号。请勿共享、移动或删除同步文件。
+5. 此构建仅做本机临时签名，没有 Apple 开发者 ID 签名或公证。若系统拒绝打开，请从仓库审核源码并本机构建，无需关闭系统安全保护。
+
+源码、限制与备份说明
+https://github.com/ZongkiLok/codex-highlights

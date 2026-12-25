@@ -13,7 +13,7 @@ cat >"$p" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>Label</key><string>$tag</string>
-<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-g</string><string>$HOME/Applications/Codex Highlights.app</string><string>--args</string><string>--quiet</string></array>
+<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-g</string><string>$HOME/Applications/Codex 阅读中心.app</string><string>--args</string><string>--quiet</string></array>
 <key>RunAtLoad</key><true/>
 </dict></plist>
 PLIST

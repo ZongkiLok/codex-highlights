@@ -18,7 +18,54 @@ var root: URL {
 }
 var db: URL { root.appendingPathComponent("notes-v1.json") }
 var backups: URL { root.appendingPathComponent("Backups") }
-var vault = root.appendingPathComponent("vault")
+let syncDir=baseDir.appendingPathComponent("MobileSync")
+let configURL=syncDir.appendingPathComponent("paths.json")
+func driveSettings() -> [String:String] {
+  guard !test, let bytes=try? Data(contentsOf:configURL),
+    let env=try? object(bytes) as? [String:String] else {return [:]}
+  return env.filter { ["READER_OUT","READER_VAULT"].contains($0.key) }
+}
+func pythonPath() -> URL {
+  let venv=baseDir.appendingPathComponent("reader-env/bin/python3")
+  return exists(venv) ? venv : URL(fileURLWithPath:"/usr/bin/python3")
+}
+func vaultLocation() throws -> URL {
+  if test { return root.appendingPathComponent("vault") }
+  if let path=driveSettings()["READER_VAULT"] {
+    let url=URL(fileURLWithPath:path)
+    guard exists(url) else {throw Failure("文章目录未挂载")}
+    return url
+  }
+  let local=baseDir.appendingPathComponent("Articles")
+  try mkdir(local)
+  return local
+}
+func articleID(_ id: String) -> Bool {
+  id.range(of: "^wx-[a-f0-9]{64}$", options: .regularExpression) != nil && id.utf8.count == 67
+}
+func articleData(_ action: String, _ value: String = "") throws -> Obj {
+  guard let script = Bundle.main.url(forResource: "articles", withExtension: "py") else {
+    throw Failure("文章组件缺失")
+  }
+  let p = Process()
+  let pipe = Pipe()
+  p.executableURL = pythonPath()
+  var env=ProcessInfo.processInfo.environment
+  env["READER_VAULT"]=try vaultLocation().path
+  p.environment=env
+  p.arguments = ["-B", script.path, action, value]
+  p.standardOutput = pipe
+  p.standardError = FileHandle.nullDevice
+  try p.run()
+  let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+  p.waitUntilExit()
+  guard p.terminationStatus == 0 else {
+    throw Failure("文章组件启动失败，请检查 Python、beautifulsoup4、markdownify 和 Pillow")
+  }
+  let d = try object(bytes)
+  if let error = d["error"] as? String { throw Failure(error) }
+  return d
+}
 let codex = home.appendingPathComponent(".codex")
 func mkdir(_ d: URL) throws {
   try fm.createDirectory(
@@ -46,7 +93,8 @@ func validated(_ o: Obj) throws -> Obj {
   else { throw Failure("格式或版本不兼容，未写入") }
   var seen = Set<String>()
   for x in items {
-    guard let id = x["id"] as? String, id == "demo" || valid(id), let uid = x["uid"] as? String,
+    guard let id = x["id"] as? String, id == "demo" || valid(id) || articleID(id),
+      let uid = x["uid"] as? String,
       valid(uid), seen.insert(uid).inserted, let color = x["color"] as? Int,
       (0...5).contains(color), x["start"] is Int, x["pos"] is Int,
       [
@@ -73,8 +121,7 @@ func store(_ value: Obj) throws {
   guard try Data(contentsOf: db) == d else { throw Failure("保存回读不一致") }
 }
 func indexList() throws -> [[String: String]] {
-  let s = try String(
-    contentsOf: codex.appendingPathComponent("session_index.jsonl"), encoding: .utf8)
+  let s = (try? String(contentsOf: codex.appendingPathComponent("session_index.jsonl"), encoding: .utf8)) ?? ""
   var seen = Set<String>()
   var list = [[String: String]]()
   for l in s.split(separator: "\n").reversed() {
@@ -84,12 +131,18 @@ func indexList() throws -> [[String: String]] {
       list.append(["id": id, "title": title])
     }
   }
+  if profile=="默认", let bytes=try? Data(contentsOf:syncDir.appendingPathComponent("imports/list.json")),
+     let added=try? JSONSerialization.jsonObject(with:bytes) as? [[String:String]] {
+    list=added.filter { valid($0["id"] ?? "") && !seen.contains($0["id"] ?? "") } + list
+  }
   return list
 }
 func thread(_ id: String) throws -> Obj {
   guard valid(id), let name = try indexList().first(where: { $0["id"] == id })?["title"] else {
     throw Failure("索引未找到此对话，划线仍保留")
   }
+  if profile=="默认", let bytes=try? Data(contentsOf:syncDir.appendingPathComponent("imports/"+id+".json")),
+     let doc=try? object(bytes),doc["id"] as? String==id,doc["project"] as? String=="手机文章" {return doc}
   let base = codex.appendingPathComponent("sessions")
   guard let files = fm.enumerator(at: base, includingPropertiesForKeys: nil) else {
     throw Failure("无法读取本地会话目录")
@@ -107,12 +160,22 @@ func thread(_ id: String) throws -> Obj {
   var messages = [Obj]()
   var seen = Set<String>()
   var matched = false
+  var state = ""
   for l in content.split(separator: 10) {
     guard
-      l.prefix(220).range(of: Data("\"response_item\"".utf8)) != nil
+      l.prefix(220).range(of: Data("\"event_msg\"".utf8)) != nil
+        || l.prefix(220).range(of: Data("\"response_item\"".utf8)) != nil
         || l.prefix(220).range(of: Data("\"session_meta\"".utf8)) != nil
     else { continue }
     guard let o = try? object(l), let a = o["payload"] as? Obj else { continue }
+    if o["type"] as? String == "event_msg" {
+      if let kind = a["type"] as? String,
+        ["task_started", "turn_aborted", "task_complete"].contains(kind)
+      {
+        state = kind
+      }
+      continue
+    }
     if o["type"] as? String == "session_meta" {
       matched = a["id"] as? String == id
       if let p = a["cwd"] as? String, !p.contains("/Documents/Codex/20") {
@@ -138,7 +201,7 @@ func thread(_ id: String) throws -> Obj {
     if seen.insert(mid).inserted { messages.append(["role": r, "text": text, "id": mid]) }
   }
   guard matched, !messages.isEmpty else { throw Failure("未能核对消息来源，未显示") }
-  return ["id": id, "title": name, "project": project, "messages": messages]
+  return ["id": id, "title": name, "project": project, "state": state, "messages": messages]
 }
 func slug(_ s: String) -> String {
   let r = String(
@@ -169,11 +232,12 @@ func managed(_ url: URL, _ body: String) throws {
   guard try String(contentsOf: url, encoding: .utf8) == next else { throw Failure("导出回读失败") }
 }
 func export(_ files: [[String: String]], _ obs: Bool) throws -> URL {
+  let vault = obs ? try vaultLocation() : root
   let vaultDir = vault.appendingPathComponent(
     profile == "默认" ? "Codex划线笔记" : "Codex划线笔记-" + profile)
   let base = obs ? vaultDir : root.appendingPathComponent("Exports")
   if obs && !test && !exists(vault.appendingPathComponent(".obsidian")) {
-    throw Failure("请选择包含 .obsidian 的知识库根目录")
+    throw Failure("请先从菜单栏选择 Obsidian 知识库")
   }
   try mkdir(base)
   guard
@@ -193,7 +257,7 @@ func export(_ files: [[String: String]], _ obs: Bool) throws -> URL {
       }
       return url
     }
-    guard valid(id) || id == "demo" else { throw Failure("无效对话编号") }
+    guard valid(id) || articleID(id) || id == "demo" else { throw Failure("无效对话编号") }
     let project = slug(f["project"] ?? "未分组")
     let dir = base.appendingPathComponent(project)
     try mkdir(dir)
@@ -255,6 +319,146 @@ func unique(_ title: String) -> String? {
 final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
   var window: NSWindow!, web: WKWebView!, item: NSStatusItem!, monitor: Any?, panel: NSPanel?
   var pending: (String, String)?, paused = false, safe = false, ready = false, last = "", serial = 0
+  var syncRunning = false, syncAgain = false
+  var retry: Timer?
+  var streamDelay: Timer?
+  func sourceUpdated(){
+    streamDelay?.invalidate()
+    streamDelay=Timer.scheduledTimer(withTimeInterval:3,repeats:false){[weak self] _ in
+      DispatchQueue.main.async {self?.scheduleSync()}
+    }
+  }
+  var stream: FSEventStreamRef?
+  func scheduleSync() {
+    guard !test, profile=="默认", !UserDefaults.standard.bool(forKey:"mobilePaused"), exists(configURL) else {return}
+    if retry?.isValid == true {return}
+    retry=Timer.scheduledTimer(withTimeInterval:1.2,repeats:false){[weak self] _ in
+      DispatchQueue.main.async {self?.syncMobile()}
+    }
+  }
+  func watchSync(){
+    if let old=stream {FSEventStreamStop(old); FSEventStreamInvalidate(old); FSEventStreamRelease(old);stream=nil}
+    guard !test, let path=driveSettings()["READER_OUT"],let vault=try? vaultLocation() else {return}
+    let paths=[codex.appendingPathComponent("sessions").path,codex.appendingPathComponent("archived_sessions").path,
+      vault.appendingPathComponent("读书/微信公众号").path,URL(fileURLWithPath:path).deletingLastPathComponent().path]
+    var context=FSEventStreamContext(version:0,info:Unmanaged.passUnretained(self).toOpaque(),retain:nil,release:nil,copyDescription:nil)
+    stream=FSEventStreamCreate(nil,{ _,info,count,raw,_,_ in
+      guard let info=info else {return}
+      let app=Unmanaged<App>.fromOpaque(info).takeUnretainedValue()
+      let events=unsafeBitCast(raw,to:NSArray.self) as? [String] ?? []
+      if events.contains(where:{ p in
+        let n=(p as NSString).lastPathComponent
+        return (n.hasPrefix("rollout-") && (n.hasSuffix(".jsonl") || n.hasSuffix(".zst"))) ||
+          (n.hasPrefix("CodexReader-") && (n.hasSuffix(".json") || n.hasSuffix(".zip"))) ||
+          (p.contains("/读书/微信公众号/") && n.hasSuffix(".md"))
+      }) { DispatchQueue.main.async {app.sourceUpdated()} }
+    },&context,paths as CFArray,FSEventStreamEventId(kFSEventStreamEventIdSinceNow),1.5,
+      FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes|kFSEventStreamCreateFlagFileEvents))
+    if let stream=stream {FSEventStreamSetDispatchQueue(stream,.main);FSEventStreamStart(stream)}
+  }
+  @objc func chooseVault(){configure(false)}
+  @objc func chooseDrive(){configure(true)}
+  func configure(_ drive:Bool){
+    let picker=NSOpenPanel()
+    picker.canChooseDirectories=true;picker.canChooseFiles=false
+    picker.message=drive ? "选择已登录 Google Drive 的「我的云端硬盘」根目录" : "选择含 .obsidian 的知识库"
+    guard picker.runModal() == .OK, let url=picker.url else {return}
+    do {
+      var env=driveSettings()
+      if drive {
+        let out=url.appendingPathComponent("Codex 阅读中心").path
+        if let old=env["READER_OUT"],old != out {throw Failure("已有绑定。请先备份并迁移现有阅读库，避免混用账号。")}
+        let alert=NSAlert()
+        alert.messageText="启用 Google Drive 同步？"
+        alert.informativeText="将全部本地主对话、公众号文章、默认库划线与批注以可读文件保存至所选目录。请确认账号正确、目录未共享。手机请使用同一账号。"
+        alert.addButton(withTitle:"同意并同步");alert.addButton(withTitle:"取消")
+        guard alert.runModal() == .alertFirstButtonReturn else {return}
+        env["READER_OUT"]=out
+        env["READER_VAULT"]=try vaultLocation().path
+      } else {
+        guard exists(url.appendingPathComponent(".obsidian")) else {throw Failure("请选择知识库根目录")}
+        if env["READER_OUT"] != nil {
+          let alert=NSAlert();alert.messageText="此知识库的「读书/微信公众号」将加入现有云盘同步，是否继续？"
+          alert.addButton(withTitle:"继续");alert.addButton(withTitle:"取消")
+          guard alert.runModal() == .alertFirstButtonReturn else {return}
+        }
+        env["READER_VAULT"]=url.path
+      }
+      try mkdir(syncDir)
+      if exists(configURL){try fm.copyItem(at:configURL,to:syncDir.appendingPathComponent(UUID().uuidString+".bak"))}
+      try data(env).write(to:configURL,options:.atomic)
+      if drive {UserDefaults.standard.set(false,forKey:"mobilePaused")}
+      watchSync();syncMobile()
+    } catch { let a=NSAlert(error:error);a.runModal() }
+  }
+  @objc func toggleSync() {
+    let disabled = !UserDefaults.standard.bool(forKey:"mobilePaused")
+    UserDefaults.standard.set(disabled,forKey:"mobilePaused")
+    if !disabled { syncMobile() }
+    tip(disabled ? "已暂停 Google Drive 同步" : "已开启 Google Drive 同步")
+  }
+  @objc func syncMobile() {
+    let folder = baseDir.appendingPathComponent("MobileSync")
+    let env=driveSettings()
+    guard !test, profile=="默认", !UserDefaults.standard.bool(forKey:"mobilePaused"),
+          env["READER_OUT"] != nil, let script=Bundle.main.url(forResource:"sync",withExtension:"py") else {return}
+    if syncRunning {syncAgain=true;return}
+    syncRunning = true
+    let task = Process()
+    task.executableURL = pythonPath()
+    task.arguments = ["-B",script.path]
+    task.environment = ProcessInfo.processInfo.environment.merging(env){_,new in new}
+    let pipe = Pipe()
+    task.standardOutput = pipe
+    task.standardError = pipe
+    task.terminationHandler = { p in
+      let log = pipe.fileHandleForReading.readDataToEndOfFile()
+      try? log.write(to:folder.appendingPathComponent("latest.log"),options:.atomic)
+      DispatchQueue.main.async {
+        self.syncRunning = false
+        if self.syncAgain {self.syncAgain=false;self.scheduleSync()}
+        if p.terminationStatus == 0 {
+          self.item.button?.toolTip="已更新本机 Google Drive 文件，上传进度请查看云盘"
+          if self.ready && self.safe {self.send(["kind":"checkMobile"])}
+        } else {self.item.button?.toolTip = "同步未完成，请检查 Google Drive 访问权限"}
+      }
+    }
+    do {try task.run()} catch {syncRunning=false}
+  }
+  func applicationDidBecomeActive(_ notification: Notification) {
+    if ready && safe { send(["kind":"checkMobile"]) }
+  }
+  func mergeMobile() throws {
+    guard profile == "默认", safe else {return}
+    let folder = root.appendingPathComponent("MobileSync")
+    let inbox = folder.appendingPathComponent("inbox.json")
+    let receipt = folder.appendingPathComponent("ack.json")
+    guard exists(inbox), let updates = try JSONSerialization.jsonObject(with:Data(contentsOf:inbox)) as? [Obj], !updates.isEmpty else {return}
+    var ack: Obj = exists(receipt) ? try object(Data(contentsOf:receipt)) : [:]
+    var value = try validated(object(Data(contentsOf:db)))
+    var rows = value["items"] as! [Obj]
+    var changed = false
+    for x in updates {
+      guard let uid=x["uid"] as? String, valid(uid), let t=x["updated"] as? String, t > (ack[uid] as? String ?? "") else {continue}
+      ack[uid] = t
+      if let i = rows.firstIndex(where: { $0["uid"] as? String == uid }) {
+        guard rows[i]["id"] as? String == x["id"] as? String, (rows[i]["updated"] as? String ?? "") < t else {continue}
+        rows.remove(at:i)
+      }
+      if x["deleted"] as? Bool != true {rows.append(x)}
+      changed = true
+    }
+    if changed {
+      value["items"] = rows
+      _ = try validated(value)
+      try backup()
+      try store(value)
+      send(["kind":"init","db":value])
+      tip("已同步手机笔记")
+    }
+    try data(ack).write(to:receipt,options:.atomic)
+    if changed {scheduleSync()}
+  }
   func applicationDidFinishLaunching(_ notification: Notification) {
     if !test
       && NSRunningApplication.runningApplications(withBundleIdentifier: "local.codex.highlights")
@@ -273,7 +477,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     let menu = NSMenu()
     item.menu = menu
     for (title, a) in [
-      ("打开阅读窗", #selector(show)), ("读取当前 Codex 对话", #selector(follow)),
+      ("打开阅读窗", #selector(show)), ("微信公众号", #selector(wechat)),
+      ("读取当前 Codex 对话", #selector(follow)),
+      ("连接 Google Drive…", #selector(chooseDrive)), ("选择 Obsidian 知识库…", #selector(chooseVault)),
+      ("立即同步云盘", #selector(syncMobile)), ("暂停 / 恢复云盘同步", #selector(toggleSync)),
       ("暂停 / 恢复联动", #selector(pause)), ("辅助功能权限", #selector(authorize)), ("退出", #selector(quit)),
     ] {
       let x = menu.addItem(withTitle: title, action: a, keyEquivalent: "")
@@ -282,8 +489,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     let top = NSMenu()
     let app = NSMenu()
     let edit = NSMenu()
-    top.addItem(withTitle: "Codex Highlights", action: nil, keyEquivalent: "").submenu = app
-    app.addItem(withTitle: "退出 Codex Highlights", action: #selector(quit), keyEquivalent: "q")
+    top.addItem(withTitle: "Codex 阅读中心", action: nil, keyEquivalent: "").submenu = app
+    app.addItem(withTitle: "退出 Codex 阅读中心", action: #selector(quit), keyEquivalent: "q")
       .target = self
     app.addItem(
       withTitle: "关闭阅读窗", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -298,6 +505,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         item.button?.image = NSImage(
           systemSymbolName: "pause.circle", accessibilityDescription: "已暂停")
       }
+      watchSync();syncMobile()
+      Timer.scheduledTimer(timeInterval:300,target:self,selector:#selector(syncMobile),userInfo:nil,repeats:true)
       let nc = NSWorkspace.shared.notificationCenter
       for n in [
         NSWorkspace.didActivateApplicationNotification,
@@ -394,6 +603,43 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
       tip("辅助功能已授权")
     }
   }
+  @objc func wechat() {
+    show()
+    send(["kind": "library"])
+  }
+  var fetching = false
+  func articles(_ link: String? = nil) {
+    let adding = link != nil
+    if adding && fetching {
+      tip("正在收藏，请稍候")
+      return
+    }
+    if adding { fetching = true }
+    let currentProfile = profile
+    serial += 1
+    let token = serial
+    DispatchQueue.global(qos: .userInitiated).async {
+      let result = Result { try articleData(adding ? "add" : "list", link ?? "") }
+      DispatchQueue.main.async {
+        if adding { self.fetching = false; self.scheduleSync() }
+        guard currentProfile == profile else { return }
+        guard self.serial == token else {
+          if adding { self.tip("收藏流程结束，请刷新微信文章列表") }
+          return
+        }
+        switch result {
+        case .success(let data):
+          if adding {
+            self.send(["kind": "savedArticle", "data": data])
+          } else {
+            self.send(["kind": "articles", "list": data["list"] ?? []])
+          }
+        case .failure(let error):
+          self.send(["kind": "articleError", "text": error.localizedDescription])
+        }
+      }
+    }
+  }
   @objc func follow() {
     let id = current().flatMap { unique($0.1) }
     show()
@@ -420,7 +666,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         contentRect: NSRect(x: 0, y: 0, width: 1150, height: 760),
         styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered,
         defer: false)
-      window.title = "Codex Highlights · 划线与阅读笔记"
+      window.title = "Codex 阅读中心 · 划线与阅读笔记"
       window.isReleasedWhenClosed = false
       window.contentView = web
       window.minSize = NSSize(width: 740, height: 420)
@@ -456,19 +702,30 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
   }
   func tip(_ s: String) { send(["kind": "tip", "text": s]) }
-  func openThread(_ id: String, jump: String = "", quote: String = "", color: Int = 0) {
+  func openThread(
+    _ id: String, jump: String = "", quote: String = "", color: Int = 0, refresh: Bool = false
+  ) {
     serial += 1
     let token = serial
     DispatchQueue.global(qos: .userInitiated).async {
       do {
-        let d = try thread(id)
+        let d = articleID(id) ? try articleData("read", id) : try thread(id)
         DispatchQueue.main.async {
           if token == self.serial {
             self.last = id
-            self.send(["kind": "thread", "data": d, "jump": jump, "quote": quote, "color": color])
+            self.send([
+              "kind": "thread", "data": d, "refresh": refresh, "jump": jump, "quote": quote,
+              "color": color,
+            ])
           }
         }
-      } catch { DispatchQueue.main.async { self.tip(error.localizedDescription) } }
+      } catch {
+        DispatchQueue.main.async {
+          if token == self.serial {
+            self.send(["kind": "readError", "text": error.localizedDescription])
+          }
+        }
+      }
     }
   }
   func userContentController(_ u: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -484,7 +741,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         try mkdir(root.appendingPathComponent("Exports"))
         try mkdir(backups)
         window.title =
-          "Codex Highlights · " + profile + (AXIsProcessTrusted() ? " · 辅助功能已允许" : " · 独立阅读")
+          "Codex 阅读中心 · " + profile + (AXIsProcessTrusted() ? " · 辅助功能已允许" : " · 独立阅读")
         if !exists(db) && !test { try store(["version": 1, "items": [Obj](), "cfg": Obj()]) }
         let v: Obj =
           exists(db)
@@ -492,8 +749,16 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
           : ["version": 1, "cfg": Obj(), "items": [Obj]()]
         safe = true
         send(["kind": "init", "db": v])
+        try mergeMobile()
         if test {
-          send(["kind": "demo"])
+          if args.contains("--article-check") {
+            let list = try articleData("list")["list"] as? [Obj]
+            guard let id = (ProcessInfo.processInfo.environment["CH_ARTICLE"] ?? (list?.first?["id"] as? String)) else { throw Failure("无文章") }
+            let d = try articleData("read", id)
+            send(["kind": "thread", "data": d])
+          } else {
+            send(["kind": "demo"])
+          }
           selfTest()
         } else if queue.isEmpty && last.isEmpty && !paused, let name = current()?.1,
           let cid = unique(name)
@@ -502,7 +767,21 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         }
         for msg in queue { send(msg) }
         queue = []
+      case "mobile": try mergeMobile()
+      case "articles": articles()
+      case "collect":
+        guard let link = o["url"] as? String, link.count < 4096 else { throw Failure("链接过长") }
+        articles(link)
+      case "wxSource":
+        if let link = o["url"] as? String, let u = URL(string: link), u.scheme == "https",
+          u.host == "mp.weixin.qq.com", u.user == nil, u.password == nil
+        {
+          NSWorkspace.shared.open(u)
+        }
       case "list": send(["kind": "list", "list": try indexList()])
+      case "follow":
+        if paused { tip("联动已暂停，请在菜单栏恢复") } else { follow() }
+      case "refresh": try mergeMobile(); openThread(id, refresh: true)
       case "open": openThread(id, jump: o["jump"] as? String ?? "")
       case "source": if valid(id) { NSWorkspace.shared.open(URL(string: "codex://threads/" + id)!) }
       case "copy":
@@ -513,7 +792,21 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         }
       case "save":
         guard safe, let v = o["db"] as? Obj else { throw Failure("数据未载入，停止写入") }
-        try store(v)
+        let next=try validated(v)
+        let old=(try? object(Data(contentsOf:db))["items"] as? [Obj]) ?? []
+        let keep=Set((next["items"] as! [Obj]).compactMap{$0["uid"] as? String})
+        let removed=old.compactMap{$0["uid"] as? String}.filter{!keep.contains($0)}
+        if !removed.isEmpty && profile=="默认" && !test {
+          try mkdir(syncDir)
+          let receipt=syncDir.appendingPathComponent("ack.json")
+          var ack:Obj=exists(receipt) ? try object(Data(contentsOf:receipt)) : [:]
+          let iso=ISO8601DateFormatter()
+          iso.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
+          for key in removed {ack[key]=iso.string(from:Date())}
+          try data(ack).write(to:receipt,options:.atomic)
+        }
+        try store(next)
+        if !removed.isEmpty || !((old as NSArray).isEqual(to:next["items"] as! [Obj])) {scheduleSync()}
       case "library":
         let p = NSAlert()
         p.messageText = "切换本地笔记库"
@@ -564,23 +857,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
           if alert.runModal() == .alertFirstButtonReturn {
             try backup()
             try store(v)
+            scheduleSync()
             safe = true
             send(["kind": "init", "db": v])
           }
         }
       case "export":
         if let files = o["files"] as? [[String: String]] {
-          let toVault = o["vault"] as? Bool ?? false
-          if toVault && !test {
-            let picker = NSOpenPanel()
-            picker.canChooseDirectories = true
-            picker.canChooseFiles = false
-            picker.prompt = "导出到此知识库"
-            picker.message = "选择包含 .obsidian 的知识库根目录。将写入当前笔记库的全部划线。"
-            guard picker.runModal() == .OK, let folder = picker.url else { return }
-            vault = folder
-          }
-          let url = try export(files, toVault)
+          let url = try export(files, o["vault"] as? Bool ?? false)
           NSWorkspace.shared.activateFileViewerSelecting([url])
           tip("已导出并回读")
         }
@@ -595,14 +879,30 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   func selfTest() {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
       let script =
-        exists(db)
-        ? "JSON.stringify([items.length,ranges.size,items[0].note,items[0].star])"
-        : """
-        (()=>{const node=document.querySelector('.msg strong');getSelection().selectAllChildren(node);node.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,clientX:300}));bar.children[2].click();change(items[0],{note:'测试',star:true});go(items[0]);return JSON.stringify([items.length,ranges.size,items[0].quote,CSS.highlights.get('c2').size])})()
+        args.contains("--article-check")
+        ? """
+        (()=>{if(!items.length){
+        let n=[...document.querySelectorAll('.msg p')].find(p=>p.textContent.length>28)
+        getSelection().selectAllChildren(n)
+        n.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,clientX:300}))
+        bar.children[1].click()
+        change(items[0],{note:"本机隔离测试",star:true})
+        }
+        go(items[0])
+        return JSON.stringify([items.length,ranges.size,items[0].star,items[0].color,items[0].note==="本机隔离测试",document.images.length,[...document.images].every(i=>i.naturalWidth>0),document.querySelectorAll(".foot").length,markdown(items,cur.title).includes("微信原文")])})()
         """
+        : exists(db)
+          ? "JSON.stringify([items.length,ranges.size,items[0].note,items[0].star])"
+          : """
+          (()=>{const node=document.querySelector('.msg strong');getSelection().selectAllChildren(node);node.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,clientX:300}));bar.children[2].click();change(items[0],{note:'测试',star:true});go(items[0]);return JSON.stringify([items.length,ranges.size,items[0].quote,CSS.highlights.get('c2').size])})()
+          """
       self.web.evaluateJavaScript(script) { v, e in
         let log = "\(String(describing:v)) \(String(describing:e))"
         try? log.write(to: root.appendingPathComponent("result"), atomically: true, encoding: .utf8)
+        if args.contains("--article-check") {
+          NSApp.terminate(nil)
+          return
+        }
         self.web.takeSnapshot(with: nil) { im, _ in
           if let d = im?.tiffRepresentation {
             try? NSBitmapImageRep(data: d)?.representation(using: .png, properties: [:])?.write(
@@ -616,6 +916,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
 }
 MainActor.assumeIsolated {
   let app = NSApplication.shared
+  if test {app.appearance=NSAppearance(named:args.contains("--dark") ? .darkAqua : .aqua)}
   let delegate = App()
   app.setActivationPolicy(.accessory)
   app.delegate = delegate

@@ -1,36 +1,13 @@
-# Codex Highlights
+# Codex Reading Center 1.0.5
 
-[简体中文](README.md) · [Development and tests](DEVELOPMENT.md)
+[Download APK or Apple Silicon DMG](https://github.com/ZongkiLok/codex-highlights/releases/tag/v1.0.5) · [中文](README.md) · [Build and test](DEVELOPMENT.md)
 
-A local-first macOS reading companion for Codex. Select text in the desktop client and choose a color. The companion opens a reading window where you can annotate the passage, find related notes and export Markdown for Obsidian.
+Read local Codex conversations and saved WeChat articles, highlight passages, annotate, bookmark and export Markdown. Both apps follow the system appearance. The Mac selection bridge is optional. Persistent highlights appear in the separate reading window.
 
-**The five-color picker appears in Codex. Persistent highlights and the notes sidebar live in the separate reader.** This independent project is not affiliated with OpenAI. The interface is in Simplified Chinese.
+The Android app supports offline articles, ZIP import and directly authorized Drive access. **The distributed Google OAuth client is restricted to approved test users.** The Mac DMG uses an ad hoc signature and is not notarized. Use macOS 15+ on Apple Silicon. Install Python dependencies from the DMG for article collection and Drive sync. Android requires API 28+ and a modern WebView.
 
-![Reader with highlights, a selection toolbar and a notes sidebar](docs/reader.png)
+Sign into the same account on Android and in Google Drive for desktop. On the Mac select the My Drive root from the menu bar and confirm the upload scope. This exports all readable local main conversations, including archives, saved articles and default-library notes in plaintext. Local conversations may span multiple Codex accounts. Automatic redaction is best effort. Keep both Drive folders private.
 
-## Install from source
+Android creates Codex 阅读中心同步 for the snapshot and mobile journal. Mac also exports Markdown under Codex 阅读中心. The phone can read existing content and save new articles and notes without a running Mac. New Mac content and Markdown regeneration require the Mac app and Drive to sync. Background updates may be delayed. Use one Mac and one phone. Back up files before switching accounts or uninstalling.
 
-Requires macOS 15+ and Apple Command Line Tools (`xcode-select --install`). Tested on Apple Silicon with macOS 27.3. The build uses Swift and bundled web assets. No Node.js runtime or AI API key is required.
-
-```sh
-git clone https://github.com/ZongkiLok/codex-highlights.git
-cd codex-highlights
-./build.sh
-open "$HOME/Applications/Codex Highlights.app"
-```
-
-Try **试用练习页** for a sample or **选择对话** to open a local thread. Grant Accessibility access only if you want the in-client picker. Use the highlighter menu to pause integration. Optional login launch is controlled by `./login.sh` and `./login.sh off`.
-
-## Reading and export
-
-- Highlight, underline, tag, star or annotate passages. Search across threads and click a card to return to its context.
-- The reader checks message identity, text, surrounding context and position. If a match is ambiguous, your note stays available for manual reattachment.
-- Use **导出** for Markdown snapshots or choose an Obsidian vault containing `.obsidian`. Vault export writes all notes in the current library. Keep edits below `<!-- /CH-v1 -->`. Changes inside the generated section stop that file from being overwritten.
-
-## Privacy and limits
-
-The app reads the local Codex session index and the selected thread under `~/.codex/sessions/`. It stores excerpts, short context, anchors, settings and notes as plain text in `~/Library/Application Support/Codex Highlights/`. No automatic sync. Cloud storage may sync exported files. Select libraries manually when switching accounts. For strict separation use separate macOS users.
-
-Local session formats and Accessibility support may change. Cloud-only threads may be unavailable. Refresh after streaming. The reader re-renders Markdown and may differ from the original layout. Back up notes before updating, quit and move the previous build aside. Removing the app leaves its data intact.
-
-[MIT license](LICENSE) for original work. Vendored dependencies retain their own licenses.
+Independent community project. See [license](LICENSE) and [third-party notices](DEVELOPMENT.md).
