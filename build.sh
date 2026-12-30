@@ -13,9 +13,9 @@ cat >"$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.codex.highlights</string>
 <key>CFBundleExecutable</key><string>Highlights</string>
 <key>CFBundleName</key><string>Codex 阅读中心</string>
-<key>CFBundleShortVersionString</key><string>1.0.5</string>
+<key>CFBundleShortVersionString</key><string>1.0.6</string>
 <key>CFBundleIconFile</key><string>Highlights.icns</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>15.0</string>

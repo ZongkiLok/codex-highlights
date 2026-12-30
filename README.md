@@ -2,9 +2,11 @@
 
 # Codex 阅读中心 · Codex Highlights
 
-[下载 1.0.5](https://github.com/ZongkiLok/codex-highlights/releases/tag/v1.0.5) · [English](README.en.md) · [开发与测试](DEVELOPMENT.md)
+[Mac 1.0.6 · DMG](https://github.com/ZongkiLok/codex-highlights/releases/tag/v1.0.6) · [Android 1.0.5 · APK](https://github.com/ZongkiLok/codex-highlights/releases/tag/v1.0.5) · [English](README.en.md) · [开发与测试](DEVELOPMENT.md)
 
 在 Mac 上读 Codex 长对话和微信公众号文章，在 Android 上接着读。选中一句话，点颜色，写下自己的看法。下次点笔记卡片，就能回到那段原文。两端都跟随系统切换深浅色。
+
+**Mac 1.0.6** 修复长对话能搜到标题却提示「本地会话暂不可用」的问题。阅读窗会合并同一对话的普通、压缩和归档分段，按时间排序并去重。读取 .zst 文件需要 zstandard，可运行 DMG 中的 Install Dependencies.command 安装。
 
 **Google 登录处于测试阶段。** 官方发布的 APK 仅允许已加入 OAuth 测试名单的账号授权。任何人都可以离线阅读、添加文章、划线和导出。Mac 安装包适用于 Apple Silicon，使用临时签名，尚未经过 Apple 公证。
 

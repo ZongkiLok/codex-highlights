@@ -1,8 +1,10 @@
-# Codex Reading Center 1.0.5
+# Codex Reading Center
 
-[Download APK or Apple Silicon DMG](https://github.com/ZongkiLok/codex-highlights/releases/tag/v1.0.5) · [中文](README.md) · [Build and test](DEVELOPMENT.md)
+[Mac 1.0.6 · DMG](https://github.com/ZongkiLok/codex-highlights/releases/tag/v1.0.6) · [Android 1.0.5 · APK](https://github.com/ZongkiLok/codex-highlights/releases/tag/v1.0.5) · [中文](README.md) · [Build and test](DEVELOPMENT.md)
 
 Read local Codex conversations and saved WeChat articles, highlight passages, annotate, bookmark and export Markdown. Both apps follow the system appearance. The Mac selection bridge is optional. Persistent highlights appear in the separate reading window.
+
+**Mac 1.0.6** opens conversations split across active and archived logs, merges segments in time order and removes duplicate messages. Run Install Dependencies.command from the DMG for zstandard support when reading compressed logs.
 
 The Android app supports offline articles, ZIP import and directly authorized Drive access. **The distributed Google OAuth client is restricted to approved test users.** The Mac DMG uses an ad hoc signature and is not notarized. Use macOS 15+ on Apple Silicon. Install Python dependencies from the DMG for article collection and Drive sync. Android requires API 28+ and a modern WebView.
 

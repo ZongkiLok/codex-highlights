@@ -137,70 +137,116 @@ func indexList() throws -> [[String: String]] {
   }
   return list
 }
+// Read compressed segments in memory. Never rewrite the Codex logs.
+func segmentData(_ file: URL) throws -> Data {
+  if file.pathExtension != "zst" {return try Data(contentsOf:file,options:.mappedIfSafe)}
+  let task=Process(), pipe=Pipe()
+  task.executableURL=pythonPath()
+  task.arguments=["-B","-c","import sys, shutil, zstandard; shutil.copyfileobj(zstandard.open(sys.argv[1], 'rb'), sys.stdout.buffer)",file.path]
+  task.standardOutput=pipe
+  task.standardError=FileHandle.nullDevice
+  try task.run()
+  let content=pipe.fileHandleForReading.readDataToEndOfFile()
+  task.waitUntilExit()
+  guard task.terminationStatus==0 else {throw Failure("无法读取压缩会话，请检查 zstandard 依赖和文件完整性")}
+  return content
+}
+
+func segments(_ id:String, under directory:URL) -> [URL] {
+  guard valid(id) else {return []}
+  var paths=[URL]()
+  for folder in ["sessions","archived_sessions"] {
+    let base=directory.appendingPathComponent(folder)
+    guard let files=fm.enumerator(at:base,includingPropertiesForKeys:nil) else {continue}
+    for case let u as URL in files {
+      let file=u.pathExtension=="zst" ? u.deletingPathExtension() : u
+      guard file.pathExtension=="jsonl", file.lastPathComponent.hasPrefix("rollout-") else {continue}
+      let stem=file.deletingPathExtension().lastPathComponent
+      guard let key=stem.range(of:"-"+id,options:.backwards) else {continue}
+      let tail=stem[key.upperBound...]
+      guard tail.isEmpty || (tail.first=="_" && valid(String(tail.dropFirst()))),
+        u.resolvingSymlinksInPath().path.hasPrefix(base.resolvingSymlinksInPath().path+"/"),
+        (try? u.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])).map({$0.isRegularFile==true && $0.isSymbolicLink != true})==true
+      else {continue}
+      paths.append(u)
+    }
+  }
+  return paths.sorted { $0.lastPathComponent < $1.lastPathComponent }
+}
+
 func thread(_ id: String) throws -> Obj {
   guard valid(id), let name = try indexList().first(where: { $0["id"] == id })?["title"] else {
     throw Failure("索引未找到此对话，划线仍保留")
   }
   if profile=="默认", let bytes=try? Data(contentsOf:syncDir.appendingPathComponent("imports/"+id+".json")),
      let doc=try? object(bytes),doc["id"] as? String==id,doc["project"] as? String=="手机文章" {return doc}
-  let base = codex.appendingPathComponent("sessions")
-  guard let files = fm.enumerator(at: base, includingPropertiesForKeys: nil) else {
-    throw Failure("无法读取本地会话目录")
-  }
-  var path: URL?
-  for case let u as URL in files where u.lastPathComponent.hasSuffix("-" + id + ".jsonl") {
-    path = u
-    break
-  }
-  guard let u = path, u.resolvingSymlinksInPath().path.hasPrefix(base.path + "/") else {
-    throw Failure("本地会话暂不可用")
-  }
-  let content = try Data(contentsOf: u, options: .mappedIfSafe)
+  return try readSegments(id,name,under:codex)
+}
+
+func readSegments(_ id:String,_ name:String,under directory:URL) throws -> Obj {
+  let paths=segments(id,under:directory)
+  guard !paths.isEmpty else {throw Failure("索引中有标题，但未找到本地正文或归档。划线已保留。")}
   var project = "未分组"
   var messages = [Obj]()
   var seen = Set<String>()
-  var matched = false
   var state = ""
-  for l in content.split(separator: 10) {
-    guard
-      l.prefix(220).range(of: Data("\"event_msg\"".utf8)) != nil
-        || l.prefix(220).range(of: Data("\"response_item\"".utf8)) != nil
-        || l.prefix(220).range(of: Data("\"session_meta\"".utf8)) != nil
-    else { continue }
-    guard let o = try? object(l), let a = o["payload"] as? Obj else { continue }
-    if o["type"] as? String == "event_msg" {
-      if let kind = a["type"] as? String,
-        ["task_started", "turn_aborted", "task_complete"].contains(kind)
+  var times=[String]()
+  var stateTime=""
+  for file in paths {
+    let content=try segmentData(file)
+    let rows=content.split(separator:10)
+    guard let first=rows.first, let meta=try? object(Data(first)), meta["type"] as? String=="session_meta",
+          let header=meta["payload"] as? Obj, header["id"] as? String==id
+    else {throw Failure("会话分段与索引不符，已停止读取")}
+    for l in rows {
+      guard
+        l.prefix(220).range(of: Data("\"event_msg\"".utf8)) != nil
+          || l.prefix(220).range(of: Data("\"response_item\"".utf8)) != nil
+          || l.prefix(220).range(of: Data("\"session_meta\"".utf8)) != nil
+      else { continue }
+      guard let o = try? object(l), let a = o["payload"] as? Obj else { continue }
+      if o["type"] as? String == "event_msg" {
+        if let kind = a["type"] as? String,
+          ["task_started", "turn_aborted", "task_complete"].contains(kind)
+        {
+          let t=o["timestamp"] as? String ?? ""
+          if t >= stateTime {state = kind;stateTime=t}
+        }
+        continue
+      }
+      if o["type"] as? String == "session_meta" {
+        guard a["id"] as? String == id else {throw Failure("会话分段标识不一致")}
+        if let p = a["cwd"] as? String, !p.contains("/Documents/Codex/20") {
+          project = URL(fileURLWithPath: p).lastPathComponent
+        }
+        continue
+      }
+      guard o["type"] as? String == "response_item", a["type"] as? String == "message",
+        let r = a["role"] as? String, ["user", "assistant"].contains(r),
+        let parts = a["content"] as? [Obj]
+      else { continue }
+      let text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+      let visible=text.trimmingCharacters(in:.whitespacesAndNewlines)
+      if visible.isEmpty
+        || [
+          "# AGENTS.md instructions", "<skill>", "<environment_context>", "<turn_aborted>",
+          "<permissions instructions>", "<recommended_plugins", "<external_codex_apps_open",
+          "<subagent_notification>", "<system-reminder>", "<collaboration_mode>",
+          "<developer_instructions>", "<app-context>",
+        ].contains(where: { visible.hasPrefix($0) })
       {
-        state = kind
+        continue
       }
-      continue
-    }
-    if o["type"] as? String == "session_meta" {
-      matched = a["id"] as? String == id
-      if let p = a["cwd"] as? String, !p.contains("/Documents/Codex/20") {
-        project = URL(fileURLWithPath: p).lastPathComponent
+      let mid =
+        (a["id"] as? String) ?? ("local-" + hash((o["timestamp"] as? String ?? "") + r + text))
+      if seen.insert(mid).inserted {
+        times.append(o["timestamp"] as? String ?? "")
+        messages.append(["role": r, "text": text, "id": mid])
       }
-      continue
     }
-    guard o["type"] as? String == "response_item", a["type"] as? String == "message",
-      let r = a["role"] as? String, ["user", "assistant"].contains(r),
-      let parts = a["content"] as? [Obj]
-    else { continue }
-    let text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
-    if text.isEmpty
-      || [
-        "# AGENTS.md instructions", "<skill>", "<environment_context>", "<turn_aborted>",
-        "<permissions instructions>",
-      ].contains(where: { text.hasPrefix($0) })
-    {
-      continue
-    }
-    let mid =
-      (a["id"] as? String) ?? ("local-" + hash((o["timestamp"] as? String ?? "") + r + text))
-    if seen.insert(mid).inserted { messages.append(["role": r, "text": text, "id": mid]) }
   }
-  guard matched, !messages.isEmpty else { throw Failure("未能核对消息来源，未显示") }
+  messages=messages.indices.sorted { times[$0] < times[$1] }.map { messages[$0] }
+  guard !messages.isEmpty else { throw Failure("未能核对消息来源，未显示") }
   return ["id": id, "title": name, "project": project, "state": state, "messages": messages]
 }
 func slug(_ s: String) -> String {
@@ -750,7 +796,19 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         safe = true
         send(["kind": "init", "db": v])
         try mergeMobile()
-        if test {
+        if test, let target=ProcessInfo.processInfo.environment["CH_VERIFY_THREAD"],valid(target) {
+          send(["kind":"list","list":try indexList()])
+          let title=try indexList().first(where:{$0["id"]==target})?["title"] ?? ""
+          web.callAsyncJavaScript("""
+            let q=document.querySelector('#list')?.previousElementSibling;
+              if(!q)return;
+              q.value=title;q.oninput();
+              const candidates=[...document.querySelectorAll('#list button')];
+              const hit=candidates.filter(b=>b.textContent.endsWith(suffix));
+              if(hit.length===1)hit[0].click()
+          """,arguments:["title":title,"suffix":String(target.suffix(6))],in:nil,in:.page,completionHandler:nil)
+          verifyReader(target,0)
+        } else if test {
           if args.contains("--article-check") {
             let list = try articleData("list")["list"] as? [Obj]
             guard let id = (ProcessInfo.processInfo.environment["CH_ARTICLE"] ?? (list?.first?["id"] as? String)) else { throw Failure("无文章") }
@@ -760,6 +818,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
             send(["kind": "demo"])
           }
           selfTest()
+        } else if let n=args.firstIndex(of:"--thread"), n+1<args.count, valid(args[n+1]),last.isEmpty {
+          openThread(args[n+1])
         } else if queue.isEmpty && last.isEmpty && !paused, let name = current()?.1,
           let cid = unique(name)
         {
@@ -874,6 +934,24 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     } catch {
       let alert = NSAlert(error: error)
       alert.runModal()
+    }
+  }
+  func verifyReader(_ target:String,_ phase:Int,attempt:Int=0) {
+    DispatchQueue.main.asyncAfter(deadline:.now()+0.5) {
+      self.web.callAsyncJavaScript("""
+      if(cur.id!==target || document.querySelector('#refresh').disabled)return null;
+      const marks=items.filter(x=>x.id===target);
+      const metrics=[messages.size,page.querySelectorAll('article').length,marks.length,
+        marks.filter(x=>ranges.has(x.uid)).length,marks.filter(x=>ranges.get(x.uid)?.toString()===x.raw).length];
+      if(!phase)document.querySelector('#refresh').click();
+      return metrics;
+      """,arguments:["target":target,"phase":phase],in:nil,in:.page) { result in
+        if case .success(let values as [Int])=result {
+          try? data(["counts":values]).write(to:root.appendingPathComponent("check-"+String(phase)+".json"))
+          if phase==0 {self.verifyReader(target,1)} else {NSApp.terminate(nil)}
+        } else if attempt<22 {self.verifyReader(target,phase,attempt:attempt+1)}
+        else {NSApp.terminate(nil)}
+      }
     }
   }
   func selfTest() {
